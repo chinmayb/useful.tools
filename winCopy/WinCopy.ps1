@@ -173,17 +173,21 @@ function Invoke-WinCopyRun {
         # destination (orphan cleanup).
         #
         # Flags:
-        #   /MIR  - mirror source to destination (includes /E + purges orphans)
-        #   /R:2  - retry 2 times on a failed file (default is 1 million)
-        #   /W:2  - wait 2 seconds between retries
-        #   /NFL  - suppress the per-file list (we only want the summary)
-        #   /NDL  - suppress the per-directory list
-        #   /NC   - suppress class column
-        #   /NP   - no progress percentages
-        #   /NJH  - suppress job header (keep job summary for parsing)
+        #   /MIR   - mirror source to destination (includes /E + purges orphans)
+        #   /R:2   - retry 2 times on a failed file (default is 1 million)
+        #   /W:2   - wait 2 seconds between retries
+        #   /MT:2  - 2 copy threads. Kept low on purpose: high thread counts
+        #            can cause seek thrashing on spinning disks and connection
+        #            issues on flaky network shares/NAS. 2 gives some overlap
+        #            on the file-enumeration scan without those risks.
+        #   /NFL   - suppress the per-file list (we only want the summary)
+        #   /NDL   - suppress the per-directory list
+        #   /NC    - suppress class column
+        #   /NP    - no progress percentages
+        #   /NJH   - suppress job header (keep job summary for parsing)
         $roboArgs = @(
             $sourceFull, $destFull,
-            '/MIR', '/R:2', '/W:2',
+            '/MIR', '/R:2', '/W:2', '/MT:2',
             '/NFL', '/NDL', '/NC', '/NP', '/NJH',
             '/BYTES'
         )

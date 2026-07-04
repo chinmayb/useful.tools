@@ -24,7 +24,7 @@ powershell -ExecutionPolicy Bypass -File .\WinCopy.ps1 -Run   # headless copy
 | Entry point | What it does |
 |---|---|
 | No args (GUI) | Windows Forms UI → writes `winCopy-config.json` → registers Task Scheduler task `WinCopyDailyJob` whose action is `WinCopy.exe -Run` |
-| `-Run` (headless) | Reads `winCopy-config.json`, runs `robocopy /MIR /BYTES`, parses summary, appends one line to `winCopy.log` |
+| `-Run` (headless) | Reads `winCopy-config.json`, runs `robocopy /MIR /MT:2 /BYTES`, parses summary, appends one line to `winCopy.log` |
 
 **Runtime state** lives in `%LOCALAPPDATA%\WinCopy\` (never next to the exe), so the exe is UAC-safe anywhere.
 
