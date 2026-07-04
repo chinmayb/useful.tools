@@ -139,6 +139,41 @@ flags needed. Optional overrides:
 > is unsigned. Click **More info → Run anyway**, or code-sign the exe to
 > avoid the prompt entirely.
 
+## Windows Defender / Antivirus false positive
+
+`WinCopy.exe` is compiled from PowerShell via PS2EXE, which causes some
+antivirus engines (including Windows Defender) to flag the binary as
+suspicious. This is a false positive — the exe contains no malware.
+
+The fastest fix is to add a Defender exclusion for the file (or its folder).
+Open PowerShell **as Administrator** and run:
+
+```powershell
+# Exclude just the exe:
+Add-MpPreference -ExclusionPath "C:\Path\To\WinCopy.exe"
+
+# Or exclude the whole folder:
+Add-MpPreference -ExclusionPath "C:\Path\To\WinCopy\"
+```
+
+To verify the exclusion was added:
+
+```powershell
+(Get-MpPreference).ExclusionPath
+```
+
+To remove it later:
+
+```powershell
+Remove-MpPreference -ExclusionPath "C:\Path\To\WinCopy.exe"
+```
+
+> **Why it gets flagged:** PS2EXE embeds a PowerShell runtime inside the EXE,
+> and the code registers a Task Scheduler job — both patterns that AV heuristics
+> associate with persistence malware, even when the binary is completely benign.
+> Submitting a [false-positive report to Microsoft](https://www.microsoft.com/en-us/wdsi/filesubmission)
+> (select *Incorrect detection*) can get the specific build's hash whitelisted.
+
 ## Running from source (dev mode)
 
 You can also run the unpackaged script directly — useful when iterating on
