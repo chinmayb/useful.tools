@@ -135,7 +135,30 @@ function Flush-Log {
 function Invoke-WinCopyRun {
     $prevPref = $ErrorActionPreference
     $ErrorActionPreference = 'Stop'
+
+    # Single-instance guard. Two concurrent robocopy /MIR jobs mirroring into
+    # the same destination livelock each other - each sees the other's
+    # in-flight files as mismatches/orphans and re-copies or re-purges them
+    # forever, pinning CPU with zero progress (and the stuck processes can end
+    # up unkillable). A machine-wide named mutex ensures only one -Run executes
+    # at a time; a second run logs a note and exits cleanly. Global\ scope so it
+    # spans sessions (Task Scheduler's session 0 vs an interactive "Run Now").
+    $mutex     = New-Object System.Threading.Mutex($false, 'Global\WinCopyRunMutex')
+    $haveMutex = $false
     try {
+        try {
+            $haveMutex = $mutex.WaitOne(0)
+        } catch [System.Threading.AbandonedMutexException] {
+            # A previous run died without releasing the mutex. WaitOne still
+            # grants ownership in that case, so treat it as acquired.
+            $haveMutex = $true
+        }
+        if (-not $haveMutex) {
+            Add-LogLine "skip already-running (another WinCopy copy is in progress)"
+            Flush-Log
+            return 0
+        }
+
         if (-not (Test-Path $ConfigPath)) {
             # No config means nothing has been scheduled yet (e.g. the exe
             # was just copied to a new location). Don't treat that as a
@@ -180,6 +203,11 @@ function Invoke-WinCopyRun {
         #            can cause seek thrashing on spinning disks and connection
         #            issues on flaky network shares/NAS. 2 gives some overlap
         #            on the file-enumeration scan without those risks.
+        #   /XJ    - exclude junction points / reparse points. Without this,
+        #            /MIR follows directory junctions; a junction that points
+        #            back up the tree (common in user-profile and cloud-synced
+        #            folders like OneDrive) makes robocopy recurse into ever-
+        #            deeper fake paths forever, pinning CPU with no progress.
         #   /NFL   - suppress the per-file list (we only want the summary)
         #   /NDL   - suppress the per-directory list
         #   /NC    - suppress class column
@@ -187,7 +215,7 @@ function Invoke-WinCopyRun {
         #   /NJH   - suppress job header (keep job summary for parsing)
         $roboArgs = @(
             $sourceFull, $destFull,
-            '/MIR', '/R:2', '/W:2', '/MT:2',
+            '/MIR', '/R:2', '/W:2', '/MT:2', '/XJ',
             '/NFL', '/NDL', '/NC', '/NP', '/NJH',
             '/BYTES'
         )
@@ -270,6 +298,8 @@ function Invoke-WinCopyRun {
         Flush-Log
         return 1
     } finally {
+        if ($haveMutex) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
         $ErrorActionPreference = $prevPref
     }
 }
