@@ -630,8 +630,12 @@ $btnSave.Add_Click({
 })
 $form.Controls.Add($btnSave)
 
-# Run Now button - runs the copy in-process so it works identically in dev
-# and compiled-exe modes (no need to spawn a child PowerShell or WinCopy.exe).
+# Run Now button - launches the same headless -Run entry point used by Task
+# Scheduler as a background child process, instead of calling Invoke-WinCopyRun
+# in-process. robocopy's ReadToEnd()/WaitForExit() block for the whole copy;
+# doing that on the UI thread stops it pumping window messages, which is what
+# makes Windows show the form as "Not Responding" until the copy finishes.
+# Running out-of-process and polling with a Timer keeps the UI responsive.
 $btnRun = New-Object System.Windows.Forms.Button
 $btnRun.Text = 'Run Now'
 $btnRun.Location = New-Object System.Drawing.Point(165, 230)
@@ -640,21 +644,62 @@ $btnRun.Add_Click({
     if (-not (Validate-Inputs)) { return }
     try {
         [void](Save-Config)
-        $lblStatus.ForeColor = [System.Drawing.Color]::DarkBlue
-        $lblStatus.Text = 'Running copy now...'
-        $form.Refresh()
-        $exitCode = Invoke-WinCopyRun
-        if ($exitCode -eq 0) {
-            $lblStatus.ForeColor = [System.Drawing.Color]::DarkGreen
-            $lblStatus.Text = 'Run Now completed successfully. See winCopy.log for details.'
+    } catch {
+        $lblStatus.ForeColor = [System.Drawing.Color]::Red
+        $lblStatus.Text = "Failed to save config: $($_.Exception.Message)"
+        return
+    }
+
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $HostExePath
+        if ($IsCompiledExe) {
+            $psi.Arguments = '-Run'
         } else {
-            $lblStatus.ForeColor = [System.Drawing.Color]::Red
-            $lblStatus.Text = "Run Now finished with errors (exit $exitCode). See winCopy.log."
+            $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$SelfPath`" -Run"
         }
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow  = $true
+        $psi.WindowStyle     = [System.Diagnostics.ProcessWindowStyle]::Hidden
+
+        $script:runNowProc = [System.Diagnostics.Process]::Start($psi)
     } catch {
         $lblStatus.ForeColor = [System.Drawing.Color]::Red
         $lblStatus.Text = "Run failed: $($_.Exception.Message)"
+        return
     }
+
+    $btnRun.Enabled = $false
+    $lblStatus.ForeColor = [System.Drawing.Color]::DarkBlue
+    $lblStatus.Text = 'Running copy now...'
+
+    $script:runNowTimer = New-Object System.Windows.Forms.Timer
+    $script:runNowTimer.Interval = 500
+    $script:runNowTimer.Add_Tick({
+        try {
+            if (-not $script:runNowProc.HasExited) { return }
+
+            $script:runNowTimer.Stop()
+            $script:runNowTimer.Dispose()
+            $exitCode = $script:runNowProc.ExitCode
+            $script:runNowProc.Dispose()
+            $btnRun.Enabled = $true
+
+            if ($exitCode -eq 0) {
+                $lblStatus.ForeColor = [System.Drawing.Color]::DarkGreen
+                $lblStatus.Text = 'Run Now completed successfully. See winCopy.log for details.'
+            } else {
+                $lblStatus.ForeColor = [System.Drawing.Color]::Red
+                $lblStatus.Text = "Run Now finished with errors (exit $exitCode). See winCopy.log."
+            }
+        } catch {
+            # Form/controls likely disposed (window closed mid-run). The
+            # child process keeps running and logs to winCopy.log regardless.
+            $script:runNowTimer.Stop()
+            $script:runNowTimer.Dispose()
+        }
+    })
+    $script:runNowTimer.Start()
 })
 $form.Controls.Add($btnRun)
 
