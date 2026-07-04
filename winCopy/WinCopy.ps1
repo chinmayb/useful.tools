@@ -93,9 +93,18 @@ if ((Test-Path $legacyLog) -and -not (Test-Path $LogPath)) {
 # RUN MODE - headless copy (invoked by Task Scheduler or "Run Now")
 # ===========================================================================
 $MaxLogLines       = 500   # cap the log at the last N lines
-$MaxErrorLogPerRun = 5     # cap per-file error detail lines per run
+$MaxErrorLogPerRun = 20    # cap per-file error detail lines per run
 
 $script:LogBuffer = New-Object System.Collections.Generic.List[string]
+
+function Format-Bytes {
+    param([long]$Bytes)
+    if ($Bytes -ge 1TB) { return '{0:F2}TB' -f ($Bytes / 1TB) }
+    if ($Bytes -ge 1GB) { return '{0:F2}GB' -f ($Bytes / 1GB) }
+    if ($Bytes -ge 1MB) { return '{0:F2}MB' -f ($Bytes / 1MB) }
+    if ($Bytes -ge 1KB) { return '{0:F2}KB' -f ($Bytes / 1KB) }
+    return "${Bytes}B"
+}
 
 function Add-LogLine {
     param([string]$Message)
@@ -175,7 +184,8 @@ function Invoke-WinCopyRun {
         $roboArgs = @(
             $sourceFull, $destFull,
             '/MIR', '/R:2', '/W:2',
-            '/NFL', '/NDL', '/NC', '/NP', '/NJH'
+            '/NFL', '/NDL', '/NC', '/NP', '/NJH',
+            '/BYTES'
         )
 
         # Quote each argument that contains whitespace before joining.
@@ -205,11 +215,15 @@ function Invoke-WinCopyRun {
         if ($stdout) { $roboOutput += $stdout -split "`r?`n" }
         if ($stderr) { $roboOutput += $stderr -split "`r?`n" }
 
-        # Parse robocopy's summary block. The "Files :" line looks like:
-        #   Files :   Total   Copied   Skipped  Mismatch  FAILED   Extras
+        # Parse robocopy's summary block.
+        # "Files :" line: Total  Copied  Skipped  Mismatch  FAILED  Extras
+        # "Bytes :" line: same columns, raw integers because /BYTES is set
         $copied = 0
         $failed = 0
         $skipped = 0
+        $bytesCopied    = [long]0
+        $bytesUnchanged = [long]0
+
         $filesLine = $roboOutput |
             Where-Object { $_ -match '^\s*Files\s*:\s*\d' } |
             Select-Object -First 1
@@ -217,6 +231,14 @@ function Invoke-WinCopyRun {
             $copied  = [int]$Matches[2]
             $skipped = [int]$Matches[3]
             $failed  = [int]$Matches[5]
+        }
+
+        $bytesLine = $roboOutput |
+            Where-Object { $_ -match '^\s*Bytes\s*:\s*\d' } |
+            Select-Object -First 1
+        if ($bytesLine -and ($bytesLine -match 'Bytes\s*:\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)')) {
+            $bytesCopied    = [long]$Matches[2]
+            $bytesUnchanged = [long]$Matches[3]
         }
 
         # Capture up to N error detail lines from robocopy output. Errors
@@ -233,7 +255,9 @@ function Invoke-WinCopyRun {
         # failures. Treat 8+ or any FAILED file count as a run failure.
         $duration = [int]((Get-Date) - $startTime).TotalSeconds
         $status   = if ($roboExit -ge 8 -or $failed -gt 0) { 'FAIL' } else { 'OK' }
-        Add-LogLine "$status files=$copied skipped=$skipped err=$failed dur=${duration}s exit=$roboExit src=$sourceFull dst=$destFull"
+        $copiedStr    = Format-Bytes $bytesCopied
+        $unchangedStr = Format-Bytes $bytesUnchanged
+        Add-LogLine "$status files=$copied skipped=$skipped err=$failed copied=$copiedStr unchanged=$unchangedStr dur=${duration}s exit=$roboExit src=$sourceFull dst=$destFull"
         Flush-Log
 
         if ($status -eq 'FAIL') { return 1 } else { return 0 }
